@@ -1,3 +1,4 @@
+# Triggered after the workflow became available on the default branch.
 name: Load employee dump charter save fix
 on:
   push:
