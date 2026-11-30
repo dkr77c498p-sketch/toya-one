@@ -57,10 +57,11 @@
       isWaste: row.dataset.isWaste === '1'
     };
   }
+  function fieldWrap(input) {return input?.closest('.grid3 > div, .grid2 > div') || input?.parentElement || null;}
   function setPriceControls(row, hidden) {
     const price = q('.i-price', row);
     if (!price) return;
-    const wrap = price.closest('div');
+    const wrap = fieldWrap(price);
     if (wrap) wrap.hidden = hidden;
     const stepper = price.closest('.stepper');
     if (stepper) qa('button', stepper).forEach(button => {button.disabled = true; button.hidden = true;});
@@ -91,10 +92,10 @@
     const unitLabel = q('label', unit.parentElement); if (unitLabel) unitLabel.textContent = '単位';
     const chips = q('.unit-chips', unit.parentElement); if (chips) chips.hidden = true;
     qty.min = '1'; qty.max = '100'; qty.step = '1';
-    const qtyLabel = q('label', qty.closest('div')); if (qtyLabel) qtyLabel.textContent = '台数（1台・1日）';
+    const qtyLabel = q('label', fieldWrap(qty)); if (qtyLabel) qtyLabel.textContent = '台数（1台・1日）';
     price.readOnly = true;
-    const priceLabel = q('label', price.closest('div')); if (priceLabel) priceLabel.textContent = '金額（税別・自動）';
-    const companyLabel = q('label', company.closest('div')); if (companyLabel) companyLabel.textContent = 'チャーター会社';
+    const priceLabel = q('label', fieldWrap(price)); if (priceLabel) priceLabel.textContent = '金額（税別・自動）';
+    const companyLabel = q('label', fieldWrap(company)); if (companyLabel) companyLabel.textContent = 'チャーター会社';
     company.placeholder = '会社名を入力';
 
     let note = q('[data-dc-note]', row);
