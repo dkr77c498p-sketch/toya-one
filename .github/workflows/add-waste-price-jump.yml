@@ -1,0 +1,50 @@
+name: Add waste price shortcut from material items
+
+on:
+  push:
+    branches: [feature/waste-price-jump-from-items-20261201]
+    paths:
+      - 'docs/waste-price-jump.js'
+      - '.github/workflows/add-waste-price-jump.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify-and-load:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify shortcut script
+        run: |
+          node --check docs/waste-price-jump.js
+          grep -F "廃材処分単価から追加" docs/waste-price-jump.js
+          grep -F "その他の材料・経費を手入力" docs/waste-price-jump.js
+      - name: Load shortcut after waste price master
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          path = Path('docs/index.html')
+          source = path.read_text()
+          anchor = '<script src="waste-price-master.js?v=20261113-cloud-last-r2"></script>'
+          tag = '<script src="waste-price-jump.js?v=20261201-r1"></script>'
+          if tag not in source:
+              if source.count(anchor) != 1:
+                  raise SystemExit('waste-price-master loader was not found exactly once')
+              source = source.replace(anchor, anchor + '\n' + tag)
+              path.write_text(source)
+          if source.count(tag) != 1:
+              raise SystemExit('waste-price shortcut loader must appear exactly once')
+          PY
+          grep -F 'waste-price-jump.js?v=20261201-r1' docs/index.html
+          grep -F 'onclick="addItem()">＋ 品目を追加' docs/index.html
+          git diff --check
+      - name: Commit verified loader
+        run: |
+          if git diff --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/index.html
+          git commit -m "Load waste price shortcut from material items"
+          git push
