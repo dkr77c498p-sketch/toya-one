@@ -79,12 +79,16 @@
     if (quick?.classList.contains('quick-add')) quick.hidden = hidden;
   }
   function unitOptions(select, value) {
-    select.replaceChildren(...UNITS.map(unit => {
-      const option = document.createElement('option');
-      option.value = unit;
-      option.textContent = unit;
-      return option;
-    }));
+    if (!select) return;
+    const current = [...select.options].map(option => option.value);
+    if (current.length !== UNITS.length || current.some((unit, index) => unit !== UNITS[index])) {
+      select.replaceChildren(...UNITS.map(unit => {
+        const option = document.createElement('option');
+        option.value = unit;
+        option.textContent = unit;
+        return option;
+      }));
+    }
     select.value = UNITS.includes(value) ? value : '式';
   }
   function decorateRow(row) {
@@ -130,7 +134,8 @@
     let note = q('[data-so-note]', row);
     if (!note) {note = document.createElement('p'); note.className = 'note'; note.dataset.soNote = '1'; row.appendChild(note);}
     const update = () => {
-      name.value = encode(workInput.value);
+      const work = norm(workInput.value);
+      name.value = work ? encode(work) : PREFIX;
       unit.value = unitSelect.value;
       const amount = numeric(price.value);
       priceControls(row, !isAdmin());
@@ -189,7 +194,7 @@
       const name = q('.i-name', row), unit = q('.i-unit', row), qty = q('.i-qty', row), price = q('.i-price', row), company = q('.i-company', row);
       const work = q('[data-so-work]', row)?.value;
       const unitSelect = q('[data-so-unit]', row)?.value;
-      if (work != null) name.value = encode(work);
+      if (work != null) name.value = norm(work) ? encode(work) : PREFIX;
       if (unitSelect) unit.value = unitSelect;
       const item = rowItem(row);
       const result = normalizeItem(item);
@@ -227,6 +232,8 @@
     alert(message);
   }
   function preview() {
+    const amountWrap = q('#soAmountWrap');
+    if (amountWrap) amountWrap.hidden = !isAdmin();
     const value = pending();
     const button = q('#soAdd');
     if (button) button.disabled = !value.ok || value.empty;
@@ -238,8 +245,6 @@
     text.textContent = isAdmin()
       ? `${value.company} ／ ${value.work} ／ ${value.qty}${value.unit} ／ ${amount}（税別）`
       : `${value.company} ／ ${value.work} ／ ${value.qty}${value.unit}を日報へ追加します。`;
-    const amountWrap = q('#soAmountWrap');
-    if (amountWrap) amountWrap.hidden = !isAdmin();
   }
   function manualAdd() {
     const value = pending();
