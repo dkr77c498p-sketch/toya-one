@@ -52,6 +52,7 @@
     isWaste: row.dataset.isWaste === '1'
   });
   const charterRows = () => reportRows().filter(row => String(q('.i-name', row)?.value || '').startsWith(PREFIX));
+  const setText = (element, text) => {if (element && element.textContent !== text) element.textContent = text;};
 
   function showProblem(message) {
     if (typeof window.showStatus === 'function') window.showStatus(message);
@@ -86,7 +87,7 @@
     if (q('#dcCompany')) q('#dcCompany').value = '';
     if (q('#dcCount')) q('#dcCount').value = '1';
     if (q('#dcType')) q('#dcType').value = '通常';
-    if (q('#dcMessage')) q('#dcMessage').textContent = message || '';
+    setText(q('#dcMessage'), message || '');
     q('#dcCompany')?.dispatchEvent(new Event('input', {bubbles: true}));
   }
   function samePendingRow(item) {
@@ -161,7 +162,6 @@
     document.addEventListener('click', event => {if (event.target.closest?.('nav [data-page="reportPage"]')) setTimeout(init, 0);});
     document.addEventListener('toya-role-changed', () => setTimeout(init, 0));
     window.addEventListener('pageshow', init);
-    new MutationObserver(() => {if (q('#dcCard')) init();}).observe(document.body, {childList: true, subtree: true});
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, {once: true}); else start();
 })();
