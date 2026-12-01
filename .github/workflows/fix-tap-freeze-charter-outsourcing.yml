@@ -1,0 +1,164 @@
+name: Fix charter and outsourcing tap freeze
+
+on:
+  push:
+    branches: [fix/tap-freeze-charter-outsourcing-20261201]
+    paths:
+      - '.github/workflows/fix-tap-freeze-charter-outsourcing.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch-test-commit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Stop recursive DOM observers
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          def replace_once(text, old, new, label):
+              count = text.count(old)
+              if count != 1:
+                  raise SystemExit(f'{label}: expected 1 match, found {count}')
+              return text.replace(old, new, 1)
+
+          # 下請け・外注費
+          path = Path('docs/subcontract-outsource.js')
+          source = path.read_text()
+          source = replace_once(
+              source,
+              "  const yen = value => Number(value).toLocaleString('ja-JP') + '円';\n",
+              "  const yen = value => Number(value).toLocaleString('ja-JP') + '円';\n  const setText = (element, text) => {if (element && element.textContent !== text) element.textContent = text;};\n",
+              'subcontract setText'
+          )
+          source = replace_once(
+              source,
+              "      if (isAdmin()) note.textContent = amount === null\n        ? '外注金額が未入力です。分かり次第、税別の合計金額を入力してください。'\n        : `外注費 ${yen(Math.round(amount))}（税別）を現場原価へ反映します。`;\n      else note.textContent = amount === null\n        ? '外注内容を保存します。金額は管理者が後から入力できます。'\n        : '外注内容を保存します。登録済み金額は社員画面には表示しません。';\n",
+              "      const noteText = isAdmin()\n        ? (amount === null\n          ? '外注金額が未入力です。分かり次第、税別の合計金額を入力してください。'\n          : `外注費 ${yen(Math.round(amount))}（税別）を現場原価へ反映します。`)\n        : (amount === null\n          ? '外注内容を保存します。金額は管理者が後から入力できます。'\n          : '外注内容を保存します。登録済み金額は社員画面には表示しません。');\n      setText(note, noteText);\n",
+              'subcontract row note'
+          )
+          source = replace_once(
+              source,
+              "    if (q('#soMessage')) q('#soMessage').textContent = message || '';\n",
+              "    setText(q('#soMessage'), message || '');\n",
+              'subcontract clear message'
+          )
+          source = replace_once(
+              source,
+              "    if (value.empty) {text.textContent = '外注先と作業内容を入力してください。'; return;}\n    if (!value.ok) {text.textContent = value.issue; return;}\n    const amount = value.amount === null ? '金額未入力' : yen(Math.round(value.amount));\n    text.textContent = isAdmin()\n      ? `${value.company} ／ ${value.work} ／ ${value.qty}${value.unit} ／ ${amount}（税別）`\n      : `${value.company} ／ ${value.work} ／ ${value.qty}${value.unit}を日報へ追加します。`;\n",
+              "    if (value.empty) {setText(text, '外注先と作業内容を入力してください。'); return;}\n    if (!value.ok) {setText(text, value.issue); return;}\n    const amount = value.amount === null ? '金額未入力' : yen(Math.round(value.amount));\n    setText(text, isAdmin()\n      ? `${value.company} ／ ${value.work} ／ ${value.qty}${value.unit} ／ ${amount}（税別）`\n      : `${value.company} ／ ${value.work} ／ ${value.qty}${value.unit}を日報へ追加します。`);\n",
+              'subcontract preview'
+          )
+          source = replace_once(
+              source,
+              "  function installObserver() {\n    const items = q('#items');\n    if (!items || items.dataset.soObserved) return;\n    items.dataset.soObserved = '1';\n    new MutationObserver(scanRows).observe(items, {childList: true, subtree: true});\n    scanRows();\n  }\n",
+              "  let scanScheduled = false;\n  function scheduleScan() {\n    if (scanScheduled) return;\n    scanScheduled = true;\n    requestAnimationFrame(() => {scanScheduled = false; scanRows();});\n  }\n  function installObserver() {\n    const items = q('#items');\n    if (!items || items.dataset.soObserved === '2') return;\n    items.dataset.soObserved = '2';\n    new MutationObserver(records => {\n      if (records.some(record => record.addedNodes.length || record.removedNodes.length)) scheduleScan();\n    }).observe(items, {childList: true});\n    scanRows();\n  }\n",
+              'subcontract observer'
+          )
+          source = replace_once(
+              source,
+              "    new MutationObserver(() => {if (q('#items')) init();}).observe(document.body, {childList: true, subtree: true});\n",
+              "",
+              'subcontract body observer'
+          )
+          path.write_text(source)
+
+          # 10tダンプチャーター表示・追加
+          path = Path('docs/dump-charter.js')
+          source = path.read_text()
+          source = replace_once(
+              source,
+              "  const isAdmin = () => typeof cloudProfile !== 'undefined' && cloudProfile?.active === true && cloudProfile.role === 'admin';\n",
+              "  const isAdmin = () => typeof cloudProfile !== 'undefined' && cloudProfile?.active === true && cloudProfile.role === 'admin';\n  const setText = (element, text) => {if (element && element.textContent !== text) element.textContent = text;};\n",
+              'charter setText'
+          )
+          source = replace_once(
+              source,
+              "      if (isAdmin()) note.textContent = count >= 1 ? `${type} ${yen(RATES[type])} × ${count}台 ＝ ${yen(total)}（税別）` : '台数を入力してください。';\n      else note.textContent = count >= 1 ? `${type}・${count}台を原価へ登録します。` : '台数を入力してください。';\n",
+              "      setText(note, isAdmin()\n        ? (count >= 1 ? `${type} ${yen(RATES[type])} × ${count}台 ＝ ${yen(total)}（税別）` : '台数を入力してください。')\n        : (count >= 1 ? `${type}・${count}台を原価へ登録します。` : '台数を入力してください。'));\n",
+              'charter row note'
+          )
+          source = replace_once(
+              source,
+              "  function installObserver() {\n    const items = q('#items');\n    if (!items || items.dataset.dcObserved) return;\n    items.dataset.dcObserved = '1';\n    new MutationObserver(scanRows).observe(items, {childList: true, subtree: true});\n    scanRows();\n  }\n",
+              "  let scanScheduled = false;\n  function scheduleScan() {\n    if (scanScheduled) return;\n    scanScheduled = true;\n    requestAnimationFrame(() => {scanScheduled = false; scanRows();});\n  }\n  function installObserver() {\n    const items = q('#items');\n    if (!items || items.dataset.dcObserved === '2') return;\n    items.dataset.dcObserved = '2';\n    new MutationObserver(records => {\n      if (records.some(record => record.addedNodes.length || record.removedNodes.length)) scheduleScan();\n    }).observe(items, {childList: true});\n    scanRows();\n  }\n",
+              'charter observer'
+          )
+          source = replace_once(
+              source,
+              "    if (!company) {text.textContent = 'チャーター会社を入力してください。'; return;}\n    if (!valid) {text.textContent = '区分と台数を確認してください。'; return;}\n    text.textContent = isAdmin() ? `${company} ／ ${type} ${yen(RATES[type])} × ${count}台 ＝ ${yen(RATES[type] * count)}（税別）` : `${company} ／ ${type} ／ ${count}台を日報へ追加します。`;\n",
+              "    if (!company) {setText(text, 'チャーター会社を入力してください。'); return;}\n    if (!valid) {setText(text, '区分と台数を確認してください。'); return;}\n    setText(text, isAdmin() ? `${company} ／ ${type} ${yen(RATES[type])} × ${count}台 ＝ ${yen(RATES[type] * count)}（税別）` : `${company} ／ ${type} ／ ${count}台を日報へ追加します。`);\n",
+              'charter preview'
+          )
+          source = replace_once(
+              source,
+              "      q('#dcMessage').textContent = '日報に追加しました。最後に「日報を保存」を押してください。';\n",
+              "      setText(q('#dcMessage'), '日報に追加しました。最後に「日報を保存」を押してください。');\n",
+              'charter add message'
+          )
+          path.write_text(source)
+
+          # 保存補助。body全体の監視は不要で、iPhoneのメインスレッドを占有する原因になる。
+          path = Path('docs/dump-charter-save-fix.js')
+          source = path.read_text()
+          source = replace_once(
+              source,
+              "  const charterRows = () => reportRows().filter(row => String(q('.i-name', row)?.value || '').startsWith(PREFIX));\n",
+              "  const charterRows = () => reportRows().filter(row => String(q('.i-name', row)?.value || '').startsWith(PREFIX));\n  const setText = (element, text) => {if (element && element.textContent !== text) element.textContent = text;};\n",
+              'save fix setText'
+          )
+          source = replace_once(
+              source,
+              "    if (q('#dcMessage')) q('#dcMessage').textContent = message || '';\n",
+              "    setText(q('#dcMessage'), message || '');\n",
+              'save fix message'
+          )
+          source = replace_once(
+              source,
+              "    new MutationObserver(() => {if (q('#dcCard')) init();}).observe(document.body, {childList: true, subtree: true});\n",
+              "",
+              'save fix body observer'
+          )
+          path.write_text(source)
+
+          # iPhoneキャッシュを確実に更新
+          path = Path('docs/index.html')
+          source = path.read_text()
+          replacements = {
+              'dump-charter.js?v=20261119-r1': 'dump-charter.js?v=20261201-tap-r2',
+              'dump-charter-save-fix.js?v=20261130-r1': 'dump-charter-save-fix.js?v=20261201-tap-r2',
+              'subcontract-outsource.js?v=20261201-r1': 'subcontract-outsource.js?v=20261201-tap-r2',
+          }
+          for old, new in replacements.items():
+              source = replace_once(source, old, new, f'loader {old}')
+          path.write_text(source)
+          PY
+
+      - name: Verify scripts and recursion guards
+        run: |
+          node --check docs/dump-charter.js
+          node --check docs/dump-charter-save-fix.js
+          node --check docs/subcontract-outsource.js
+          node tests/subcontract-outsource.cjs
+          ! grep -F "observe(document.body" docs/dump-charter-save-fix.js
+          ! grep -F "observe(document.body" docs/subcontract-outsource.js
+          ! grep -F "subtree: true" docs/dump-charter.js
+          ! grep -F "subtree: true" docs/subcontract-outsource.js
+          grep -F 'dump-charter.js?v=20261201-tap-r2' docs/index.html
+          grep -F 'dump-charter-save-fix.js?v=20261201-tap-r2' docs/index.html
+          grep -F 'subcontract-outsource.js?v=20261201-tap-r2' docs/index.html
+          git diff --check
+
+      - name: Commit verified fix
+        run: |
+          if git diff --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/dump-charter.js docs/dump-charter-save-fix.js docs/subcontract-outsource.js docs/index.html
+          git commit -m "Stop recursive observers from freezing report buttons"
+          git push
