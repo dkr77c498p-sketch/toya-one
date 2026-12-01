@@ -1,0 +1,48 @@
+name: Verify subcontract outsourcing input
+on:
+  push:
+    branches: [feature/subcontract-outsourcing-input-20261201]
+    paths:
+      - 'docs/subcontract-outsource.js'
+      - 'tests/subcontract-outsource.cjs'
+      - '.github/workflows/verify-subcontract-outsourcing.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  verify-and-load:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify subcontract input logic
+        run: |
+          node --check docs/subcontract-outsource.js
+          node tests/subcontract-outsource.cjs
+      - name: Load subcontract input after charter save module
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          path = Path('docs/index.html')
+          source = path.read_text()
+          anchor = '<script src="dump-charter-save-fix.js?v=20261130-r1"></script>'
+          tag = '<script src="subcontract-outsource.js?v=20261201-r1"></script>'
+          if tag not in source:
+              if source.count(anchor) != 1:
+                  raise SystemExit('dump charter save-fix loader was not found exactly once')
+              source = source.replace(anchor, anchor + '\n' + tag)
+              path.write_text(source)
+          if source.count(tag) != 1:
+              raise SystemExit('subcontract loader must appear exactly once')
+          PY
+          grep -F 'subcontract-outsource.js?v=20261201-r1' docs/index.html
+          grep -F '社員は金額が分からなくても外注内容を保存でき' docs/subcontract-outsource.js
+          grep -F '下請け・外注費を自動で日報へ追加しました' docs/subcontract-outsource.js
+          git diff --check
+      - name: Commit verified loader
+        run: |
+          if git diff --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/index.html
+          git commit -m "Load subcontract outsourcing input in daily report"
+          git push
