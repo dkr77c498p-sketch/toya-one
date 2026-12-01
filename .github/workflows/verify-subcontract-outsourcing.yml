@@ -14,6 +14,89 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Stabilize employee and iPhone behavior
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          path = Path('docs/subcontract-outsource.js')
+          source = path.read_text()
+          replacements = [
+            ("""  function unitOptions(select, value) {
+    select.replaceChildren(...UNITS.map(unit => {
+      const option = document.createElement('option');
+      option.value = unit;
+      option.textContent = unit;
+      return option;
+    }));
+    select.value = UNITS.includes(value) ? value : '式';
+  }
+""", """  function unitOptions(select, value) {
+    if (!select) return;
+    const current = [...select.options].map(option => option.value);
+    if (current.length !== UNITS.length || current.some((unit, index) => unit !== UNITS[index])) {
+      select.replaceChildren(...UNITS.map(unit => {
+        const option = document.createElement('option');
+        option.value = unit;
+        option.textContent = unit;
+        return option;
+      }));
+    }
+    select.value = UNITS.includes(value) ? value : '式';
+  }
+"""),
+            ("""    const update = () => {
+      name.value = encode(workInput.value);
+      unit.value = unitSelect.value;
+""", """    const update = () => {
+      const work = norm(workInput.value);
+      name.value = work ? encode(work) : PREFIX;
+      unit.value = unitSelect.value;
+"""),
+            ("""      if (work != null) name.value = encode(work);
+""", """      if (work != null) name.value = norm(work) ? encode(work) : PREFIX;
+"""),
+            ("""  function preview() {
+    const value = pending();
+    const button = q('#soAdd');
+    if (button) button.disabled = !value.ok || value.empty;
+    const text = q('#soPreview');
+    if (!text) return;
+    if (value.empty) {text.textContent = '外注先と作業内容を入力してください。'; return;}
+    if (!value.ok) {text.textContent = value.issue; return;}
+    const amount = value.amount === null ? '金額未入力' : yen(Math.round(value.amount));
+    text.textContent = isAdmin()
+      ? `${value.company} ／ ${value.work} ／ ${value.qty}${value.unit} ／ ${amount}（税別）`
+      : `${value.company} ／ ${value.work} ／ ${value.qty}${value.unit}を日報へ追加します。`;
+    const amountWrap = q('#soAmountWrap');
+    if (amountWrap) amountWrap.hidden = !isAdmin();
+  }
+""", """  function preview() {
+    const amountWrap = q('#soAmountWrap');
+    if (amountWrap) amountWrap.hidden = !isAdmin();
+    const value = pending();
+    const button = q('#soAdd');
+    if (button) button.disabled = !value.ok || value.empty;
+    const text = q('#soPreview');
+    if (!text) return;
+    if (value.empty) {text.textContent = '外注先と作業内容を入力してください。'; return;}
+    if (!value.ok) {text.textContent = value.issue; return;}
+    const amount = value.amount === null ? '金額未入力' : yen(Math.round(value.amount));
+    text.textContent = isAdmin()
+      ? `${value.company} ／ ${value.work} ／ ${value.qty}${value.unit} ／ ${amount}（税別）`
+      : `${value.company} ／ ${value.work} ／ ${value.qty}${value.unit}を日報へ追加します。`;
+  }
+""")
+          ]
+          changed = False
+          for old, new in replacements:
+              if old in source:
+                  source = source.replace(old, new, 1)
+                  changed = True
+              elif new not in source:
+                  raise SystemExit('expected subcontract safety patch target was not found')
+          if changed:
+              path.write_text(source)
+          PY
       - name: Verify subcontract input logic
         run: |
           node --check docs/subcontract-outsource.js
@@ -37,12 +120,13 @@ jobs:
           grep -F 'subcontract-outsource.js?v=20261201-r1' docs/index.html
           grep -F '社員は金額が分からなくても外注内容を保存でき' docs/subcontract-outsource.js
           grep -F '下請け・外注費を自動で日報へ追加しました' docs/subcontract-outsource.js
+          grep -F "if (amountWrap) amountWrap.hidden = !isAdmin();" docs/subcontract-outsource.js
           git diff --check
-      - name: Commit verified loader
+      - name: Commit verified module and loader
         run: |
           if git diff --quiet; then exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/index.html
-          git commit -m "Load subcontract outsourcing input in daily report"
+          git add docs/subcontract-outsource.js docs/index.html
+          git commit -m "Stabilize subcontract input for employee report saves"
           git push
