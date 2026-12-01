@@ -56,6 +56,7 @@
   const qa = (selector, root = document) => [...root.querySelectorAll(selector)];
   const isAdmin = () => typeof cloudProfile !== 'undefined' && cloudProfile?.active === true && cloudProfile.role === 'admin';
   const yen = value => Number(value).toLocaleString('ja-JP') + '円';
+  const setText = (element, text) => {if (element && element.textContent !== text) element.textContent = text;};
   const reportRows = () => qa('#items .item');
   const rowItem = row => ({
     name: q('.i-name', row)?.value || '',
@@ -139,12 +140,14 @@
       unit.value = unitSelect.value;
       const amount = numeric(price.value);
       priceControls(row, !isAdmin());
-      if (isAdmin()) note.textContent = amount === null
-        ? '外注金額が未入力です。分かり次第、税別の合計金額を入力してください。'
-        : `外注費 ${yen(Math.round(amount))}（税別）を現場原価へ反映します。`;
-      else note.textContent = amount === null
-        ? '外注内容を保存します。金額は管理者が後から入力できます。'
-        : '外注内容を保存します。登録済み金額は社員画面には表示しません。';
+      const noteText = isAdmin()
+        ? (amount === null
+          ? '外注金額が未入力です。分かり次第、税別の合計金額を入力してください。'
+          : `外注費 ${yen(Math.round(amount))}（税別）を現場原価へ反映します。`)
+        : (amount === null
+          ? '外注内容を保存します。金額は管理者が後から入力できます。'
+          : '外注内容を保存します。登録済み金額は社員画面には表示しません。');
+      setText(note, noteText);
     };
     if (!row.dataset.soBound) {
       row.dataset.soBound = '1';
@@ -186,7 +189,7 @@
     if (q('#soQty')) q('#soQty').value = '1';
     if (q('#soUnit')) q('#soUnit').value = '式';
     if (q('#soAmount')) q('#soAmount').value = '';
-    if (q('#soMessage')) q('#soMessage').textContent = message || '';
+    setText(q('#soMessage'), message || '');
     preview();
   }
   function syncRows() {
@@ -239,12 +242,12 @@
     if (button) button.disabled = !value.ok || value.empty;
     const text = q('#soPreview');
     if (!text) return;
-    if (value.empty) {text.textContent = '外注先と作業内容を入力してください。'; return;}
-    if (!value.ok) {text.textContent = value.issue; return;}
+    if (value.empty) {setText(text, '外注先と作業内容を入力してください。'); return;}
+    if (!value.ok) {setText(text, value.issue); return;}
     const amount = value.amount === null ? '金額未入力' : yen(Math.round(value.amount));
-    text.textContent = isAdmin()
+    setText(text, isAdmin()
       ? `${value.company} ／ ${value.work} ／ ${value.qty}${value.unit} ／ ${amount}（税別）`
-      : `${value.company} ／ ${value.work} ／ ${value.qty}${value.unit}を日報へ追加します。`;
+      : `${value.company} ／ ${value.work} ／ ${value.qty}${value.unit}を日報へ追加します。`);
   }
   function manualAdd() {
     const value = pending();
@@ -290,11 +293,19 @@
     q('#soAdd').addEventListener('click', manualAdd);
     preview();
   }
+  let scanScheduled = false;
+  function scheduleScan() {
+    if (scanScheduled) return;
+    scanScheduled = true;
+    requestAnimationFrame(() => {scanScheduled = false; scanRows();});
+  }
   function installObserver() {
     const items = q('#items');
-    if (!items || items.dataset.soObserved) return;
-    items.dataset.soObserved = '1';
-    new MutationObserver(scanRows).observe(items, {childList: true, subtree: true});
+    if (!items || items.dataset.soObserved === '2') return;
+    items.dataset.soObserved = '2';
+    new MutationObserver(records => {
+      if (records.some(record => record.addedNodes.length || record.removedNodes.length)) scheduleScan();
+    }).observe(items, {childList: true});
     scanRows();
   }
   function installSaveCapture() {
@@ -339,7 +350,6 @@
     document.addEventListener('click', event => {if (event.target.closest?.('nav [data-page="reportPage"]')) setTimeout(init, 0);});
     document.addEventListener('toya-role-changed', () => setTimeout(init, 0));
     window.addEventListener('pageshow', init);
-    new MutationObserver(() => {if (q('#items')) init();}).observe(document.body, {childList: true, subtree: true});
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, {once: true}); else start();
 })();

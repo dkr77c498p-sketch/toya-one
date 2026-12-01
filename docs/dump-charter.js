@@ -46,6 +46,7 @@
   const qa = (selector, root = document) => [...root.querySelectorAll(selector)];
   const yen = value => Number(value).toLocaleString('ja-JP') + '円';
   const isAdmin = () => typeof cloudProfile !== 'undefined' && cloudProfile?.active === true && cloudProfile.role === 'admin';
+  const setText = (element, text) => {if (element && element.textContent !== text) element.textContent = text;};
 
   function rowItem(row) {
     return {
@@ -107,8 +108,9 @@
       const count = Number(qty.value || 0);
       const total = RATES[type] * count;
       if (force || String(price.value).trim() === '') price.value = Number.isFinite(total) && count >= 1 ? String(total) : '';
-      if (isAdmin()) note.textContent = count >= 1 ? `${type} ${yen(RATES[type])} × ${count}台 ＝ ${yen(total)}（税別）` : '台数を入力してください。';
-      else note.textContent = count >= 1 ? `${type}・${count}台を原価へ登録します。` : '台数を入力してください。';
+      setText(note, isAdmin()
+        ? (count >= 1 ? `${type} ${yen(RATES[type])} × ${count}台 ＝ ${yen(total)}（税別）` : '台数を入力してください。')
+        : (count >= 1 ? `${type}・${count}台を原価へ登録します。` : '台数を入力してください。'));
       setPriceControls(row, !isAdmin());
     };
     if (!row.dataset.dcBound) {
@@ -119,11 +121,19 @@
     update(false);
   }
   function scanRows() {qa('#items .item').forEach(decorateRow);}
+  let scanScheduled = false;
+  function scheduleScan() {
+    if (scanScheduled) return;
+    scanScheduled = true;
+    requestAnimationFrame(() => {scanScheduled = false; scanRows();});
+  }
   function installObserver() {
     const items = q('#items');
-    if (!items || items.dataset.dcObserved) return;
-    items.dataset.dcObserved = '1';
-    new MutationObserver(scanRows).observe(items, {childList: true, subtree: true});
+    if (!items || items.dataset.dcObserved === '2') return;
+    items.dataset.dcObserved = '2';
+    new MutationObserver(records => {
+      if (records.some(record => record.addedNodes.length || record.removedNodes.length)) scheduleScan();
+    }).observe(items, {childList: true});
     scanRows();
   }
   function installValidation() {
@@ -147,9 +157,9 @@
     const valid = !!company && Object.prototype.hasOwnProperty.call(RATES, type) && Number.isInteger(count) && count >= 1 && count <= 100;
     const button = q('#dcAdd'); if (button) button.disabled = !valid;
     const text = q('#dcPreview'); if (!text) return;
-    if (!company) {text.textContent = 'チャーター会社を入力してください。'; return;}
-    if (!valid) {text.textContent = '区分と台数を確認してください。'; return;}
-    text.textContent = isAdmin() ? `${company} ／ ${type} ${yen(RATES[type])} × ${count}台 ＝ ${yen(RATES[type] * count)}（税別）` : `${company} ／ ${type} ／ ${count}台を日報へ追加します。`;
+    if (!company) {setText(text, 'チャーター会社を入力してください。'); return;}
+    if (!valid) {setText(text, '区分と台数を確認してください。'); return;}
+    setText(text, isAdmin() ? `${company} ／ ${type} ${yen(RATES[type])} × ${count}台 ＝ ${yen(RATES[type] * count)}（税別）` : `${company} ／ ${type} ／ ${count}台を日報へ追加します。`);
   }
   function mountCard() {
     if (q('#dcCard') || !q('#items')) return;
@@ -179,7 +189,7 @@
       if (duplicate && !confirm('同じ会社・区分の10tダンプチャーターが既にあります。別の車両分として追加しますか？')) return;
       if (typeof window.addItem !== 'function') {alert('日報の入力欄を読み込めませんでした。画面を再読み込みしてください。'); return;}
       window.addItem(item); scanRows();
-      q('#dcMessage').textContent = '日報に追加しました。最後に「日報を保存」を押してください。';
+      setText(q('#dcMessage'), '日報に追加しました。最後に「日報を保存」を押してください。');
       q('#dcCount').value = '1'; preview();
       const rows = qa('#items .dc-item'); rows.at(-1)?.scrollIntoView({behavior: 'smooth', block: 'center'});
     });
