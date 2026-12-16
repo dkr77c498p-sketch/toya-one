@@ -1,0 +1,54 @@
+name: Load subcontractor attendance input
+on:
+  push:
+    branches: [feature/subcontract-attendance-20261216]
+    paths:
+      - 'docs/subcontract-attendance.js'
+      - '.github/workflows/load-subcontract-attendance.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  verify-and-load:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify attendance module
+        run: |
+          node --check docs/subcontract-attendance.js
+          node - <<'NODE'
+          const assert=require('node:assert/strict');
+          const engine=require('./docs/subcontract-attendance.js');
+          assert.deepEqual(engine.normalizeList([{company:'協力工業',count:3,work:'足場'}]),[{company:'協力工業',count:3,work:'足場',names:''}]);
+          assert.equal(engine.total([{company:'A',count:2},{company:'B',count:3}]),5);
+          assert.equal(engine.normalizeEntry({company:'',count:2}).ok,false);
+          assert.equal(engine.normalizeEntry({company:'A',count:0}).ok,false);
+          NODE
+          grep -F '下請け入場者' docs/subcontract-attendance.js
+          grep -F 'ここでは原価へ加算しません' docs/subcontract-attendance.js
+      - name: Load module after report delivery
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          path=Path('docs/index.html')
+          source=path.read_text()
+          anchor='<script src="report-delivery.js?v=20260916-delivery-v1"></script>'
+          tag='<script src="subcontract-attendance.js?v=20261216-r1"></script>'
+          if tag not in source:
+              if source.count(anchor)!=1:
+                  raise SystemExit('report-delivery loader was not found exactly once')
+              source=source.replace(anchor,anchor+'\n'+tag)
+              path.write_text(source)
+          if source.count(tag)!=1:
+              raise SystemExit('subcontract attendance loader must appear exactly once')
+          PY
+          grep -F 'subcontract-attendance.js?v=20261216-r1' docs/index.html
+          git diff --check
+      - name: Commit verified loader
+        run: |
+          if git diff --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/index.html
+          git commit -m 'Load subcontractor attendance in daily reports'
+          git push
