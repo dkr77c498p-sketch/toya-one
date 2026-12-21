@@ -1,0 +1,54 @@
+name: Load other-company assets input
+on:
+  push:
+    branches: [feature/other-company-assets-20261221]
+    paths:
+      - 'docs/other-company-assets.js'
+      - '.github/workflows/load-other-company-assets.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  verify-and-load:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify module
+        run: |
+          node --check docs/other-company-assets.js
+          node - <<'NODE'
+          const assert=require('node:assert/strict');
+          const engine=require('./docs/other-company-assets.js');
+          assert.deepEqual(engine.normalizeList([{company:'河野工業',name:'4tダンプ',count:1,hours:8}], 'vehicle'),[{company:'河野工業',name:'4tダンプ',count:1,hours:8,memo:''}]);
+          assert.equal(engine.total([{company:'河野工業',name:'0.2BH',count:2}], 'machine'),2);
+          assert.equal(engine.normalizeEntry({company:'',name:'4tダンプ',count:1},'vehicle').ok,false);
+          NODE
+          grep -F 'TOYAの自社車両・重機使用料には加算しません' docs/other-company-assets.js
+          grep -F 'otherCompanyVehicles' docs/other-company-assets.js
+          grep -F 'otherCompanyMachines' docs/other-company-assets.js
+      - name: Load after subcontract attendance
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          path=Path('docs/index.html')
+          source=path.read_text()
+          anchor='<script src="subcontract-attendance.js?v=20261216-r1"></script>'
+          tag='<script src="other-company-assets.js?v=20261221-r1"></script>'
+          if tag not in source:
+              if source.count(anchor)!=1:
+                  raise SystemExit('subcontract attendance loader was not found exactly once')
+              source=source.replace(anchor,anchor+'\n'+tag)
+              path.write_text(source)
+          if source.count(tag)!=1:
+              raise SystemExit('other-company assets loader must appear exactly once')
+          PY
+          grep -F 'other-company-assets.js?v=20261221-r1' docs/index.html
+          git diff --check
+      - name: Commit verified loader
+        run: |
+          if git diff --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/index.html
+          git commit -m 'Load other-company vehicle and machine input'
+          git push
