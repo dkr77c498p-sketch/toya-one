@@ -24,20 +24,32 @@ jobs:
             echo 'Guard must never create an expense row by itself.' >&2
             exit 1
           fi
-      - name: Load the guard after all report modules
+      - name: Load the guard at the real end of the app document
         run: |
           python - <<'PY'
           from pathlib import Path
           path = Path('docs/index.html')
           source = path.read_text()
           tag = '<script src="explicit-add-only.js?v=20261221-r1"></script>'
-          if tag not in source:
-              if '</body>' not in source:
-                  raise SystemExit('closing body tag not found')
-              source = source.replace('</body>', tag + '\n</body>', 1)
-              path.write_text(source)
+          # Remove an older or misplaced loader first. index.html contains HTML
+          # strings inside JavaScript, so the first </body> is not the app body.
+          source = source.replace(tag + '\n', '').replace(tag, '')
+          before, marker, after = source.rpartition('</body>')
+          if not marker:
+              raise SystemExit('real closing body tag not found')
+          source = before + tag + '\n</body>' + after
+          if source.count(tag) != 1:
+              raise SystemExit('loader must appear exactly once')
+          path.write_text(source)
           PY
-          grep -F 'explicit-add-only.js?v=20261221-r1' docs/index.html
+          python - <<'PY'
+          from pathlib import Path
+          source = Path('docs/index.html').read_text()
+          tag = '<script src="explicit-add-only.js?v=20261221-r1"></script>'
+          assert source.count(tag) == 1
+          assert source.rfind(tag) < source.rfind('</body>')
+          assert source.rfind(tag) > source.rfind('<script src="invoice-green-format')
+          PY
           git diff --check
       - name: Commit verified loader change
         run: |
@@ -45,5 +57,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add docs/index.html
-          git commit -m "Load explicit add-only guard for waste and transport"
+          git commit -m "Load explicit add-only guard at the app document end"
           git push
