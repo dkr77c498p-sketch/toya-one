@@ -1,0 +1,61 @@
+name: Load explicit add-only guard
+on:
+  push:
+    branches: [fix/explicit-add-only-20261221]
+    paths:
+      - 'docs/explicit-add-only.js'
+      - '.github/workflows/load-explicit-add-only.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  verify-and-load:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify JavaScript and explicit-add behavior
+        run: |
+          node --check docs/explicit-add-only.js
+          grep -F "quantity.value = '';" docs/explicit-add-only.js
+          grep -F "carrier.value = '';" docs/explicit-add-only.js
+          grep -F '黒い「この廃材を日報へ追加」' docs/explicit-add-only.js
+          grep -F '黒い「この回送を日報へ追加」' docs/explicit-add-only.js
+          if grep -F 'addItem(' docs/explicit-add-only.js; then
+            echo 'Guard must never create an expense row by itself.' >&2
+            exit 1
+          fi
+      - name: Load the guard at the real end of the app document
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          path = Path('docs/index.html')
+          source = path.read_text()
+          tag = '<script src="explicit-add-only.js?v=20261221-r1"></script>'
+          # Remove an older or misplaced loader first. index.html contains HTML
+          # strings inside JavaScript, so the first </body> is not the app body.
+          source = source.replace(tag + '\n', '').replace(tag, '')
+          before, marker, after = source.rpartition('</body>')
+          if not marker:
+              raise SystemExit('real closing body tag not found')
+          source = before + tag + '\n</body>' + after
+          if source.count(tag) != 1:
+              raise SystemExit('loader must appear exactly once')
+          path.write_text(source)
+          PY
+          python - <<'PY'
+          from pathlib import Path
+          source = Path('docs/index.html').read_text()
+          tag = '<script src="explicit-add-only.js?v=20261221-r1"></script>'
+          assert source.count(tag) == 1
+          assert source.rfind(tag) < source.rfind('</body>')
+          assert source.rfind(tag) > source.rfind('<script src="invoice-green-format')
+          PY
+          git diff --check
+      - name: Commit verified loader change
+        run: |
+          if git diff --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/index.html
+          git commit -m "Load explicit add-only guard at the app document end"
+          git push
