@@ -1058,6 +1058,7 @@ async function applyMovedSite(selected){
   closeSiteMovePicker();
   $('#site').value=selected;
   $('#details').value='';$('#memo').value='';$('#start').value=current.end||'13:00';$('#end').value='17:00';$('#overtime').value=0;
+  document.getElementById('wastePriceCard')?.dispatchEvent(new Event('reset-waste-picker'));
   $('#items').innerHTML='';addItem();clearFuelInputs();syncFuelInputs();
   editingCloudReportId=null;editingLocalReportId=null;editingOriginalCreatorId=null;editingOriginalCreatorName='';updateEditBanner();
   window.scrollTo({top:0,behavior:'smooth'});
@@ -2111,7 +2112,8 @@ function ensureSiteOption(name){if(!name)return;const sel=$('#site');if([...sel.
 function clearReportFormDynamic(){
  $$('[data-saved-attachment]').forEach(x=>x.remove());
   $$('input[name="worker"],input[name="workType"],input[name="vehicle"],input[name="machine"],input[name="attachment"]').forEach(x=>x.checked=false);
-  $('#leaseVehicles').innerHTML='';$('#leaseMachines').innerHTML='';$('#leaseAttachments').innerHTML='';clearFuelInputs();$('#items').innerHTML='';$('#machineHours').innerHTML='';stagedPhotos=[];renderStagedPhotos();
+  $('#leaseVehicles').innerHTML='';$('#leaseMachines').innerHTML='';$('#leaseAttachments').innerHTML='';clearFuelInputs();document.getElementById('wastePriceCard')?.dispatchEvent(new Event('reset-waste-picker'));
+  $('#items').innerHTML='';$('#machineHours').innerHTML='';stagedPhotos=[];renderStagedPhotos();
 }
 function fillReportForm(d,mode='edit'){
   clearReportFormDynamic();ensureSiteOption(d.site||'');
@@ -2294,7 +2296,7 @@ renderSelectors();enhanceNumericInputs(document);renderHome();installCloudSessio
 <script src="attachment-usage.js?v=20260912-session-recovery-v1"></script>
 <script src="attachment-separation-stable.js?v=20260914-company-v1"></script>
 <script src="toya-bucket-catalog-fix-20261201.js?v=20261201-r1"></script>
-<script src="waste-price-master.js?v=20261113-cloud-last-r2"></script>
+<script src="waste-price-master.js?v=20261222-manual-r1"></script>
 <script src="waste-price-jump.js?v=20261201-r1"></script>
 <script src="waste-price-admin.js?v=20260908-shori-v1"></script>
 <script src="site-waste-cost-summary.js?v=20260910-sites-v3"></script>
@@ -2344,6 +2346,6 @@ renderSelectors();enhanceNumericInputs(document);renderHome();installCloudSessio
 <script src="invoice-green-format.r1.js?v=20261005-green-r1"></script>
 <script src="billing-combined-sheet.r1.js?v=20261005-combined-r1"></script>
 <script src="billing-bundle-ui.combined-r1.js?v=20261005-combined-r1"></script>
-<script src="explicit-add-only.js?v=20261221-r1"></script>
+<script src="explicit-add-only.js?v=20261222-r1"></script>
 </body>
 </html>
