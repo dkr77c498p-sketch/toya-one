@@ -1,36 +1,14 @@
-/* TOYA One 廃材処分単価マスター（税別） v1.3 前回選択・自動反映対応 */
+/* TOYA One 廃材処分単価マスター（税別） 手動追加のみ */
 (() => {
   'use strict';
 
   let wpmRows = [];
   let wpmLoaded = false;
   let wpmLoading = false;
-  let wpmRestoring = false;
-  let wpmCloudLast = null;
 
   const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const yen = (n) => '¥' + Math.round(Number(n || 0)).toLocaleString();
   const unitYen = (n) => '¥' + Number(n || 0).toLocaleString('ja-JP', {maximumFractionDigits: 6});
-  const norm = (s) => String(s ?? '').normalize('NFKC').replace(/[\s　]/g,'');
-
-  function wpmStorageKey(){
-    return typeof cloudProfile !== 'undefined' && cloudProfile?.company_id ? `toya-waste-last:v1:${cloudProfile.company_id}` : '';
-  }
-  function wpmReadSaved(){
-    try{const key=wpmStorageKey(),raw=key&&localStorage.getItem(key);const value=raw?JSON.parse(raw):null;return value&&typeof value==='object'?value:{};}catch{return {};}
-  }
-  function wpmRemember(){
-    if(wpmRestoring) return;
-    const key=wpmStorageKey(),fac=document.getElementById('wpmFacility'),rate=document.getElementById('wpmRate'),unit=document.getElementById('wpmQtyUnit');
-    if(!key||!fac||!rate) return;
-    try{localStorage.setItem(key,JSON.stringify({facility:fac.value,rateId:rate.value,unit:unit?.value||''}));}catch{}
-  }
-  function wpmLastWasteFromForm(){
-    const rows=[...document.querySelectorAll('#items .item[data-is-waste="1"],#items .waste-item')],row=rows.at(-1);
-    if(!row) return {};
-    return {facility:row.querySelector('.i-company')?.value||'',item:(row.querySelector('.i-name')?.value||'').replace(/^産廃：/,'').replace(/（.*）$/,'')};
-  }
-
   function wpmFindWasteCard(){
     const cards = [...document.querySelectorAll('#reportPage .card')];
     return cards.find(c => (c.querySelector('h2')?.textContent || '').includes('産業廃棄物')) || null;
@@ -50,14 +28,14 @@
     card.id = 'wastePriceCard';
     card.innerHTML = `
       <h2>廃材処分単価（税別）</h2>
-      <div class="note">処分場と品目を選ぶと、処分費を自動計算して日報へ追加できます。前回の処分場・品目を初期表示します。今回の搬入先・廃材が正しいか確認して追加してください。</div>
+      <div class="note">処分場・品目・数量を入力し、「この廃材を日報へ追加」を押した分だけ日報に入ります。</div>
       <div class="grid2" style="margin-top:10px">
-        <div><label>処分場</label><select id="wpmFacility"><option value="">読込中…</option></select></div>
-        <div><label>品目・単価</label><select id="wpmRate"><option value="">処分場を選択</option></select></div>
+        <div><label>処分場</label><select autocomplete="off" id="wpmFacility"><option value="">読込中…</option></select></div>
+        <div><label>品目・単価</label><select autocomplete="off" id="wpmRate" disabled><option value="">処分場を選択</option></select></div>
       </div>
       <div class="grid2" style="margin-top:8px">
-        <div><label>数量</label><input id="wpmQty" type="number" min="0" step="0.1" value="1"></div>
-        <div><label>入力単位</label><select id="wpmQtyUnit"><option value="kg">kg</option><option value="t">t</option><option value="m3">m³</option><option value="vehicle">台</option><option value="piece">枚</option></select></div>
+        <div><label>数量</label><input id="wpmQty" type="number" min="0" step="0.1" autocomplete="off" disabled></div>
+        <div><label>入力単位</label><select autocomplete="off" id="wpmQtyUnit" disabled></select></div>
       </div>
       <div id="wpmCalc" class="row" style="margin-top:10px"><b>単価を選択してください。</b></div>
       <button id="wpmAdd" type="button" class="btn dark" style="width:100%;margin-top:10px" disabled>＋ この廃材を日報へ追加</button>
@@ -69,76 +47,61 @@
     const qty = document.getElementById('wpmQty');
     const unit = document.getElementById('wpmQtyUnit');
     const add = document.getElementById('wpmAdd');
-    fac.addEventListener('change', () => {wpmRenderRates();wpmRemember();});
-    rate.addEventListener('change', () => {wpmRenderCalc();wpmRemember();});
+    fac.addEventListener('change', wpmRenderRates);
+    rate.addEventListener('change', wpmResetQuantity);
     qty.addEventListener('input', wpmRenderCalc);
-    unit.addEventListener('change', () => {wpmRenderCalc();wpmRemember();});
+    unit.addEventListener('change', wpmRenderCalc);
     add.addEventListener('click', wpmAddToReport);
+    card.addEventListener('reset-waste-picker', wpmReset);
+    window.addEventListener('pageshow', wpmReset);
+    wpmReset();
   }
-
   function wpmRateLabel(r){
     const vehicle = r.vehicle_class ? ` ${r.vehicle_class}` : '';
     return `${r.waste_type}${vehicle}｜${unitYen(r.unit_price)} / ${r.display_unit}`;
   }
 
-  // Reuse only a real, previously saved waste row whose facility and item
-  // exactly match an active master entry. Never invent a disposal destination.
-  async function wpmCloudPrevious(){
-    if(!cloudClient||!cloudProfile?.company_id)return null;
-    const {data,error}=await cloudClient.from('daily_reports')
-      .select('company_id,report_date,report_data')
-      .eq('company_id',cloudProfile.company_id)
-      .order('report_date',{ascending:false}).limit(80);
-    if(error)throw error;
-    for(const report of data||[]){
-      if(report.company_id!==cloudProfile.company_id)continue;
-      const items=Array.isArray(report.report_data?.items)?report.report_data.items:[];
-      for(const item of [...items].reverse()){
-        if(item?.isWaste!==true&&item?.isWaste!=='true')continue;
-        const facility=String(item.company||'').trim();
-        const itemName=norm(String(item.name||'').replace(/^産廃：/,''));
-        const match=wpmRows.find(r=>r.active!==false&&r.facility===facility&&norm(r.waste_type+(r.vehicle_class?'（'+r.vehicle_class+'）':''))===itemName);
-        if(match)return {facility:match.facility,rateId:String(match.id),item:match.waste_type,unit:item.unit||''};
-      }
-    }
-    return null;
-  }
-
   function wpmRenderFacilities(){
     const fac = document.getElementById('wpmFacility');
     if(!fac) return;
-    const current = fac.value, saved=wpmReadSaved(), fromRow=wpmLastWasteFromForm();
     const names = [...new Set(wpmRows.map(r => r.facility).filter(Boolean))];
     fac.innerHTML = '<option value="">処分場を選択</option>' + names.map(n => `<option value="${escHtml(n)}">${escHtml(n)}</option>`).join('');
-    const validSaved=wpmRows.some(r=>r.facility===saved.facility&&String(r.id)===String(saved.rateId));
-    const desired=names.includes(current)?current:names.includes(fromRow.facility)?fromRow.facility:validSaved?saved.facility:names.includes(wpmCloudLast?.facility)?wpmCloudLast.facility:names.length===1?names[0]:'';
-    fac.value=desired;
-    const preferred=desired===fromRow.facility?fromRow.item:'';
-    const preferredId=preferred?'':desired===saved.facility&&validSaved?saved.rateId:desired===wpmCloudLast?.facility?wpmCloudLast.rateId:'';
-    wpmRenderRates(preferredId||'',preferred||((desired===wpmCloudLast?.facility)?wpmCloudLast.item:'')||'');
+    wpmReset();
   }
 
-  function wpmRenderRates(preferredId='',preferredItem=''){
+  function wpmReset(){
+    document.getElementById('wpmFacility').value = '';
+    wpmRenderRates();
+  }
+
+  function wpmRenderRates(){
     const fac = document.getElementById('wpmFacility');
     const rate = document.getElementById('wpmRate');
     if(!fac || !rate) return;
-    const current=rate.value, rows = wpmRows.filter(r => r.facility === fac.value && r.active !== false);
+    const rows = wpmRows.filter(r => r.facility === fac.value && r.active !== false);
     rate.innerHTML = rows.length
       ? '<option value="">品目を選択</option>' + rows.map(r => `<option value="${escHtml(r.id)}">${escHtml(wpmRateLabel(r))}</option>`).join('')
       : '<option value="">品目を選択</option>';
-    let desired=rows.some(r=>String(r.id)===String(current))?current:rows.some(r=>String(r.id)===String(preferredId))?String(preferredId):'';
-    if(!desired&&preferredItem){const matched=rows.find(r=>norm(r.waste_type)===norm(preferredItem)||norm(wpmRateLabel(r)).startsWith(norm(preferredItem)));if(matched)desired=String(matched.id);}
-    if(!desired&&rows.length===1)desired=String(rows[0].id);
-    rate.value=desired;
-    const saved=wpmReadSaved(),unit=document.getElementById('wpmQtyUnit');
+    rate.value = '';
+    rate.disabled = !fac.value;
+    wpmResetQuantity();
+  }
+
+  function wpmResetQuantity(){
+    const qty = document.getElementById('wpmQty');
+    const unit = document.getElementById('wpmQtyUnit');
+    qty.value = '';
+    unit.replaceChildren();
+    delete unit.dataset.rateBasis;
+    qty.disabled = unit.disabled = !wpmSelected();
     wpmRenderCalc();
-    if(unit&&saved.unit&&[...unit.options].some(option=>option.value===saved.unit)){wpmRestoring=true;unit.value=saved.unit;wpmRestoring=false;wpmRenderCalc();}
-    wpmRemember();
   }
 
   function wpmSelected(){
-    const id = document.getElementById('wpmRate')?.value;
-    return wpmRows.find(r => String(r.id) === String(id)) || null;
+    const facility = document.getElementById('wpmFacility').value;
+    const id = document.getElementById('wpmRate').value;
+    if(!facility || !id) return null;
+    return wpmRows.find(r => r.active !== false && r.facility === facility && String(r.id) === id) || null;
   }
 
   function wpmSetAllowedUnit(r){
@@ -184,7 +147,7 @@
     const qty = Number(qtyEl.value || 0);
     const amount = wpmCalcAmount(r, qty, unitEl.value);
     const basisText = r.rate_basis === 'kg' ? 'kg' : r.rate_basis === 'm3' ? 'm³' : r.rate_basis === 'piece' ? '1枚' : (r.vehicle_class ? `${r.vehicle_class} 1台` : '1台');
-    box.innerHTML = `<div><b>${escHtml(r.facility)}｜${escHtml(r.waste_type)}</b></div><div class="meta" style="margin-top:5px">単価：${unitYen(r.unit_price)} / ${escHtml(basisText)}（税別）</div><div style="font-size:20px;font-weight:900;margin-top:7px">処分費：${yen(amount)} <span style="font-size:12px;font-weight:700">税別</span></div>`;
+    box.innerHTML = `<div><b>${escHtml(r.facility)}｜${escHtml(r.waste_type)}</b></div><div class="meta" style="margin-top:5px">単価：${unitYen(r.unit_price)} / ${escHtml(basisText)}（税別）</div><div style="font-size:20px;font-weight:900;margin-top:7px">処分費（未追加）：${yen(amount)} <span style="font-size:12px;font-weight:700">税別</span></div>`;
     const valid = Number.isFinite(qty) && qty > 0 && !!unitEl.value && (r.rate_basis !== 'piece' || Number.isInteger(qty));
     add.disabled = !valid;
     if(r.rate_basis === 'piece' && qty > 0 && !Number.isInteger(qty)) box.innerHTML += '<div class="cloud-bad">枚数は1枚単位で入力してください。</div>';
@@ -213,6 +176,7 @@
       isWaste: true,
       manifestType: 'none'
     });
+    wpmReset();
     const rows = [...document.querySelectorAll('#items .item')];
     const last = rows[rows.length - 1];
     if(last){
@@ -239,9 +203,6 @@
       recalc();
       last.scrollIntoView({behavior:'smooth', block:'center'});
     }
-    wpmRemember();
-    qtyEl.value='1';
-    wpmRenderCalc();
   }
 
   async function wpmLoad(){
@@ -262,11 +223,7 @@
       if(error) throw error;
       wpmRows = data || [];
       wpmLoaded = true;
-      try{wpmCloudLast=await wpmCloudPrevious();}catch(e){console.warn('前回の廃材を取得できませんでした。手動選択できます。',e);}
-      wpmRestoring=true;
       wpmRenderFacilities();
-      wpmRestoring=false;
-      wpmRemember();
     }catch(e){
       console.error('廃材単価マスター読込エラー', e);
       const fac = document.getElementById('wpmFacility');
