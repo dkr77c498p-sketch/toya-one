@@ -421,23 +421,18 @@ async function cloudLoadActivity(){
     const [{data:profiles,error:pErr},{data:acts,error:aErr},{data:reports,error:rErr}]=await Promise.all([
       cloudClient.from('profiles').select('id,name,role,active').eq('company_id',cloudProfile.company_id).order('name'),
       cloudClient.from('user_activity').select('user_id,activity_type,activity_at,details').eq('company_id',cloudProfile.company_id).order('activity_at',{ascending:false}).limit(1000),
-      cloudClient.from('daily_reports').select('id,created_by,created_at').eq('company_id',cloudProfile.company_id)
+      photoPages(company=>cloudClient.from('daily_reports').select('id,created_by,created_at').eq('company_id',company).order('id')).then(data=>({data}))
     ]);
     if(pErr)throw pErr;if(aErr)throw aErr;if(rErr)throw rErr;
-    const reportIds=(reports||[]).map(r=>r.id);
-    let photos=[];
-    if(reportIds.length){
-      const {data,error}=await cloudClient.from('report_photos').select('report_id').eq('company_id',cloudProfile.company_id).in('report_id',reportIds);
-      if(error)throw error;
-      photos=data||[];
-    }
+    const photos=await reportPhotoCounts();
+
     const rows=(profiles||[]).map(p=>{
       const mine=(acts||[]).filter(a=>a.user_id===p.id);
       const last=mine[0];
       const ownReports=(reports||[]).filter(r=>r.created_by===p.id);
       const ownReportIds=new Set(ownReports.map(r=>r.id));
       const lastReport=ownReports.slice().sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)))[0];
-      const ownPhotos=(photos||[]).filter(x=>ownReportIds.has(x.report_id)).length;
+      const ownPhotos=(photos||[]).filter(x=>ownReportIds.has(x.report_id)).reduce((n,x)=>n+Number(x.photo_count),0);
       const lastSync=mine.find(a=>a.activity_type==='sync');
       return `<div class="record"><div class="record-title">${cloudHtml(p.name||'名前未設定')} <span class="badge">${cloudHtml(p.role||'employee')}</span></div><div class="meta">最終利用：${cloudHtml(fmtActivityTime(last?.activity_at))}${last?`（${cloudHtml(activityLabel(last.activity_type))}）`:''}</div><div class="meta">クラウド登録：日報 ${ownReports.length}件／写真 ${ownPhotos}枚／最終登録 ${cloudHtml(fmtActivityTime(lastReport?.created_at))}／最終同期 ${cloudHtml(fmtActivityTime(lastSync?.activity_at))}</div></div>`;
     });
@@ -680,40 +675,191 @@ async function cloudSaveReport(d){
   return {id:saved.id,updated:!!target,inserted:!target,verified:true,updatedAt:saved.updated_at};
 }
 
-function cloudSafePhotoId(v){
-  return String(v||'photo').replace(/[^a-zA-Z0-9_-]/g,'_');
+// Request a stable sequence and keep going even if the server caps a page early.
+function photoSession(){
+  const company=cloudProfile.company_id,user=cloudProfile.id;
+  return ()=>{
+    if(companyTransition||cloudProfile?.company_id!==company||cloudProfile?.id!==user)
+      throw new Error('ログインが切り替わりました。');
+    return company;
+  };
+}
+async function photoPages(build){
+  const check=photoSession(),all=[];
+  for(;;){
+    const {data,error}=await build(check()).range(all.length,all.length+399);
+    check();
+    if(error)throw error;
+    if(!data?.length)return all;
+    all.push(...data);
+  }
+}
+function reportPhotoCounts(){
+  return photoPages(company=>cloudClient.from('toya_photo_counts_v1').select('report_id,photo_count')
+    .eq('company_id',company).order('report_id'));
+}
+async function indexedPhotos(ids){
+  const check=photoSession(),all=[];
+  for(let i=0;i<ids.length;i+=60){
+    check();
+    const batch=ids.slice(i,i+60);
+    const rows=await photoPages(company=>cloudClient.from('toya_photo_index_v1').select('*')
+      .eq('company_id',company).in('report_id',batch).order('created_at').order('id'));
+    for(const row of rows)all.push(row);
+  }
+  return all;
+}
+async function photoDigest(blob){
+  const bytes=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
+  return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
 }
 async function cloudSyncPhotosForReport(localReportId,cloudReportId){
   if(!cloudClient||!cloudProfile||!cloudReportId)return {total:0,ok:0,ng:0};
-  const photos=await getPhotosForReport(localReportId);
+  const check=photoSession(),photos=await getPhotosForReport(localReportId);
+  check();
+  if(!photos.length)return {total:0,ok:0,ng:0};
+  const existing=await indexedPhotos([cloudReportId]);
+  const bucket=cloudClient.storage.from('toya-photos');
+  const seen=new Set(),legacy=new Map();
   let ok=0,ng=0;
   for(const p of photos){
     try{
-      const path=`${cloudProfile.company_id}/${cloudReportId}/${cloudSafePhotoId(p.id)}.jpg`;
-      const {error:uploadErr}=await cloudClient.storage.from('toya-photos').upload(path,p.blob,{
-        contentType:'image/jpeg',
-        upsert:true,
-        cacheControl:'3600'
-      });
-      if(uploadErr)throw uploadErr;
-      const meta={
-        company_id:cloudProfile.company_id,
-        report_id:cloudReportId,
-        storage_path:path,
-        category:p.category||'その他',
-        description:p.description||'',
-        original_name:p.name||''
-      };
-      const {error:metaErr}=await cloudClient.from('report_photos').upsert(meta,{onConflict:'storage_path'});
-      if(metaErr)throw metaErr;
-      ok++;
-    }catch(e){
-      console.error('写真クラウド同期失敗',e);
-      ng++;
-    }
+      const hash=await photoDigest(p.blob);
+      const path=check()+'/'+cloudReportId+'/sha256_'+hash+'.jpg';
+      if(seen.has(hash))continue;
+      let found=false;
+      for(const row of existing){
+        if(row.storage_path===path){found=true;break;}
+        // Legacy filenames used timestamps. Compare actual bytes, never just filenames.
+        if(row.bytes==null||Number(row.bytes)!==p.blob.size||row.storage_path.includes('/sha256_'))continue;
+        if(!legacy.has(row.id)){
+          check();
+          const {data,error}=await bucket.download(row.storage_path);
+          if(error)throw error;
+          legacy.set(row.id,await photoDigest(data));
+        }
+        if(legacy.get(row.id)===hash){found=true;break;}
+      }
+      check();
+      if(!found){
+        const {error}=await bucket.upload(path,p.blob,{contentType:'image/jpeg',upsert:false,cacheControl:'3600'});
+        if(error&&!(String(error.statusCode||error.status)==='409'||error.error==='Duplicate'||/already exists/i.test(error.message||'')))throw error;
+        // A competing save or an interrupted metadata write can leave this object in place.
+        const meta={company_id:check(),report_id:cloudReportId,storage_path:path,category:p.category||'その他',
+          description:p.description||'',original_name:p.name||''};
+        const result=await cloudClient.from('report_photos').upsert(meta,{onConflict:'storage_path',ignoreDuplicates:true});
+        if(result.error)throw result.error;
+        ok++;
+      }
+      seen.add(hash);
+    }catch(e){console.error('写真クラウド同期失敗',e);ng++;}
   }
   return {total:photos.length,ok,ng};
 }
+async function signPhotoBatch(rows){
+  const check=photoSession();
+  const {data,error}=await cloudClient.storage.from('toya-photos').createSignedUrls(rows.map(p=>p.storage_path),3600);
+  check();
+  if(error)throw error;
+  const urls=new Map(data.map((x,i)=>[x.path||rows[i].storage_path,x.signedUrl]));
+  return rows.map(p=>({...p,dataUrl:urls.get(p.storage_path)}));
+}
+let photoViewSeq=0,ledgerViewSeq=0;
+// Use the per-report counts to read just the requested window of a large album.
+function largeAlbum(reports,ledger){
+  let length=0;
+  const blocks=[];
+  for(let i=0;i<reports.length;i+=60){
+    const slice=reports.slice(i,i+60),start=length;
+    length+=slice.reduce((n,r)=>n+Number(r.photoCount),0);
+    blocks.push({start,end:length,byId:new Map(slice.map(r=>[r.cloudId,r]))});
+  }
+  const check=photoSession();
+  return {length,async slice(from,to){
+    const rows=[];
+    for(const block of blocks){
+      if(block.end<=from||block.start>=to)continue;
+      let first=Math.max(0,from-block.start);
+      const last=Math.min(block.end,to)-block.start-1;
+      while(first<=last){
+        const {data,error}=await cloudClient.from('toya_photo_index_v1').select('*')
+          .eq('company_id',check()).in('report_id',[...block.byId.keys()])
+          .order('created_at',{ascending:!ledger}).order('id').range(first,last);
+        check();
+        if(error)throw error;
+        if(!data?.length)throw new Error('枚数が変わりました。再読み込みしてください。');
+        for(const p of data){
+          const r=block.byId.get(p.report_id);
+          rows.push(ledger?{...p,date:r.date,writer:r.writer,category:p.category||'その他'}:p);
+        }
+        first+=data.length;
+      }
+    }
+    return rows;
+  }};
+}
+async function photoPager(box,rows,ledger,active){
+  const check=photoSession(),size=24;
+  let seq=0;
+  async function page(offset){
+    const id=++seq;
+    if(!active())return;
+    box.innerHTML='<div class="empty">写真を読み込み中…</div>';
+    try{
+      check();
+      const batch=await signPhotoBatch(await rows.slice(offset,offset+size));
+      if(!active()||id!==seq)return;
+      check();
+      box.replaceChildren();
+      const nav=document.createElement('div');
+      nav.style.cssText='grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:5px;margin:10px 0';
+      const button=(text,to,disabled)=>{
+        const b=document.createElement('button');
+        b.type='button';b.className='btn light';b.textContent=text;b.disabled=disabled;
+        b.onclick=()=>page(to);return b;
+      };
+      nav.append(button('前へ',offset-size,!offset),(offset+1)+'〜'+(offset+batch.length)+' / '+rows.length+'枚',
+        button('次へ',offset+size,offset+size>=rows.length));
+      if(rows.length>120){
+        const jump=document.createElement('input');
+        jump.type='number';jump.min='1';jump.max=String(Math.ceil(rows.length/size));
+        jump.value=String(1+offset/size);jump.style.width='80px';jump.setAttribute('aria-label','ページ番号');
+        const go=button('ページへ移動',offset,false);
+        go.onclick=()=>{if(jump.value&&jump.checkValidity())page((Number(jump.value)-1)*size);else jump.reportValidity();};
+        const chooser=document.createElement('div');
+        chooser.style.cssText='grid-column:1/-1;display:flex;align-items:center;gap:8px';
+        chooser.append(jump,' / '+jump.max,go);box.append(chooser);
+      }
+      box.append(nav);
+      if(offset||id>1)nav.scrollIntoView({block:'center'});
+      let grid=box,category=null;
+      for(const p of batch){
+        if(ledger&&category!==p.category){
+          category=p.category;
+          const heading=document.createElement('h3');
+          heading.textContent=category;
+          grid=document.createElement('div');grid.className='ledger-grid';box.append(heading,grid);
+        }
+        const card=document.createElement('div'),cap=document.createElement('div');
+        card.className=ledger?'ledger-photo':'saved-photo';
+        cap.className=ledger?'ledger-meta':'cap';
+        cap.textContent=[p.date,p.writer,p.categories||p.category,p.description].filter(Boolean).join(' ／ ');
+        const retry=button('再読み込み',offset,false);
+        if(p.dataUrl){
+          const img=document.createElement('img');img.loading='lazy';img.alt=p.original_name||'現場写真';
+          img.onerror=()=>img.replaceWith(retry);img.src=p.dataUrl;card.append(img);
+        }else card.append(retry);
+        card.append(cap);grid.append(card);
+      }
+    }catch(e){
+      if(!active()||id!==seq)return;
+      box.textContent='写真の読み込みに失敗しました。';
+      const retry=document.createElement('button');retry.type='button';retry.textContent='再読み込み';retry.onclick=()=>page(offset);box.append(retry);
+    }
+  }
+  await page(0);
+}
+
 async function cloudSyncWasteForReport(d,cloudReportId){
   if(!cloudClient||!cloudProfile||!cloudReportId)return {total:0,ok:0,ng:0};
   const siteId=await cloudEnsureSite(d.site);
@@ -762,49 +908,16 @@ async function cloudShowPhotos(reportId,title){
   const viewer=$('#photoViewer');
   viewer.classList.add('open');
   viewer.scrollTop=0;
-  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-  const {data,error}=await cloudClient.from('report_photos')
-    .select('id,storage_path,category,description,original_name,created_at')
-    .eq('company_id',cloudProfile.company_id)
-    .eq('report_id',reportId)
-    .order('created_at',{ascending:true});
-  if(error){
-    grid.innerHTML=`<div class="cloud-bad">写真の読込エラー：${cloudHtml(error.message)}</div>`;
-    return;
-  }
-  if(!data||!data.length){
-    grid.innerHTML='<div class="empty">クラウド写真はまだありません。</div>';
-    return;
-  }
-  grid.innerHTML='';
-  for(const p of data){
-    const {data:signed,error:signedErr}=await cloudClient.storage.from('toya-photos').createSignedUrl(p.storage_path,3600);
-    const wrap=document.createElement('div');
-    wrap.className='saved-photo';
-    if(signedErr||!signed?.signedUrl){
-      wrap.innerHTML='<div class="cloud-bad">写真URLを取得できませんでした。</div>';
-      grid.appendChild(wrap);
-      continue;
-    }
-    const img=document.createElement('img');
-    img.src=signed.signedUrl;
-    img.alt=p.original_name||'現場写真';
-    const cap=document.createElement('div');
-    cap.className='cap';
-    cap.textContent=p.category||'その他';
-    wrap.append(img,cap);
-    if(p.description){
-      const desc=document.createElement('div');
-      desc.textContent='写真説明：'+p.description;
-      desc.style.fontSize='13px';
-      desc.style.fontWeight='700';
-      desc.style.color='#444';
-      desc.style.padding='4px 2px 2px';
-      wrap.appendChild(desc);
-    }
-    grid.appendChild(wrap);
-  }
+  const token=++photoViewSeq,active=()=>token===photoViewSeq;
+  try{
+    const report=cloudReportsCache.find(r=>r.cloudId===reportId);
+    const rows=report?.photoCount>120?largeAlbum([report],false):await indexedPhotos([reportId]);
+    if(!active())return;
+    if(!rows.length){grid.textContent='クラウド写真はまだありません。';return;}
+    await photoPager(grid,rows,false,active);
+  }catch(e){if(active())grid.textContent='写真を読み込めませんでした。再度開いてください。';}
 }
+
 function cloudHtml(v){
   return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
@@ -887,21 +1000,17 @@ async function cloudFetchReports(){
   const company=cloudProfile.company_id,user=cloudProfile.id;
   const [{data:profiles,error:pErr},{data:sites,error:sErr},{data:rows,error:rErr}]=await Promise.all([
     cloudClient.from('profiles').select('id,name,role,active').eq('company_id',cloudProfile.company_id),
-    cloudClient.from('sites').select('id,name,status').eq('company_id',cloudProfile.company_id).order('name'),
-    cloudClient.from('daily_reports').select('id,source_report_id,created_by,created_at,updated_at,report_data,report_date,recorder_name,weather,work_content,worker_count,dispatch_count,start_time,end_time,overtime_hours,notes,sites(name)').eq('company_id',cloudProfile.company_id).order('report_date',{ascending:false}).order('created_at',{ascending:false}).limit(500)
+    photoPages(company=>cloudClient.from('sites').select('id,name,status').eq('company_id',company).order('name').order('id')).then(data=>({data})),
+    photoPages(company=>cloudClient.from('daily_reports').select('id,source_report_id,created_by,created_at,updated_at,report_data,report_date,recorder_name,weather,work_content,worker_count,dispatch_count,start_time,end_time,overtime_hours,notes,sites(name)').eq('company_id',company).order('report_date',{ascending:false}).order('created_at',{ascending:false}).order('id')).then(data=>({data}))
   ]);
   if(pErr)throw pErr;if(sErr)throw sErr;if(rErr)throw rErr;
   if(companyTransition||cloudProfile?.company_id!==company||cloudProfile?.id!==user)throw new Error('ログインが切り替わりました。読み込みを中止しました。');
   cloudProfilesCache=Object.fromEntries((profiles||[]).map(p=>[p.id,p]));
   cloudSitesCache=sites||[];
-  cloudPhotoCount={};
-  const ids=(rows||[]).map(r=>r.id);
-  if(ids.length){
-    const {data:photos,error}=await cloudClient.from('report_photos').select('report_id').eq('company_id',cloudProfile.company_id).in('report_id',ids);
-    if(error)throw error;
-    if(companyTransition||cloudProfile?.company_id!==company||cloudProfile?.id!==user)throw new Error('ログインが切り替わりました。読み込みを中止しました。');
-    (photos||[]).forEach(p=>cloudPhotoCount[p.report_id]=(cloudPhotoCount[p.report_id]||0)+1);
-  }
+  const counts=await reportPhotoCounts();
+  if(companyTransition||cloudProfile?.company_id!==company||cloudProfile?.id!==user)throw new Error('ログインが切り替わりました。');
+  cloudPhotoCount=Object.fromEntries(counts.map(p=>[p.report_id,Number(p.photo_count)]));
+
   cloudReportsCache=(rows||[]).map(cloudNormalizeReport);
   renderCompanyPeople();
   renderSelectors();
@@ -1272,8 +1381,10 @@ $('#photos').onchange=async e=>{
   for(const f of files){
     try{
       const blob=await compressPhoto(f);
+      const digest=await photoDigest(blob);
       if(companyTransition||localCompanyKey()!==company)return;
-      stagedPhotos.push({blob,category,name:f.name});
+      if(!stagedPhotos.some(p=>p.digest===digest))stagedPhotos.push({blob,category,name:f.name,digest});
+
     }catch(err){
       alert('写真の読み込みに失敗しました。');
     }
@@ -1284,12 +1395,16 @@ $('#photos').onchange=async e=>{
 
 async function savePhotosForReport(reportId){
   if(!stagedPhotos.length)return 0;
+  const check=cloudProfile?photoSession():()=>{},pending=new Map();
+  for(const p of stagedPhotos)pending.set(p.digest||await photoDigest(p.blob),p);
+  check();
   const db=await openPhotoDB();
+  check();
   const tx=db.transaction('photos','readwrite');
   const store=tx.objectStore('photos');
-  stagedPhotos.forEach((p,i)=>{
+  pending.forEach((p,digest)=>{
     store.put({
-      id:String(reportId)+'_'+Date.now()+'_'+i,
+      id:String(reportId)+'_sha256_'+digest,
       reportId:reportId,
       category:p.category,
       description:p.description||'',
@@ -1303,7 +1418,7 @@ async function savePhotosForReport(reportId){
     tx.onerror=()=>reject(tx.error);
     tx.onabort=()=>reject(tx.error);
   });
-  return stagedPhotos.length;
+  return pending.size;
 }
 
 async function getPhotosForReport(reportId){
@@ -1368,6 +1483,7 @@ async function showSavedPhotos(id){
 }
 
 function closePhotoViewer(){
+  photoViewSeq++;
   $('#photoViewer').classList.remove('open');
 }
 
@@ -1796,7 +1912,7 @@ async function saveReport(){
         cloudLoadReports();
       }
     }
-    showStatus((d.photoCount?`日報と写真${d.photoCount}枚を保存しました。`:'日報を保存しました。')+cloudNote);
+    showStatus('日報を保存しました。'+cloudNote);
     clearReportEditState();
     setTimeout(()=>document.querySelector('[data-page="recordsPage"]').click(),400);
   }catch(err){
@@ -1826,22 +1942,30 @@ function populateLedgerSites(){
   if(sites.includes(current))sel.value=current;
 }
 
-async function getSiteLedgerData(site){
+async function getSiteLedgerData(site,preview=false){
   if(cloudProfile){
     const siteKey=v=>String(v||'').normalize('NFKC').replace(/[\s　]/g,'');
     const reports=cloudReportsCache.filter(r=>siteKey(r.site||'現場名をあとで変更')===siteKey(site));
-    const ids=reports.map(r=>r.cloudId);
-    const items=[];
-    if(!ids.length)return {reports,items};
-    const {data,error}=await cloudClient.from('report_photos').select('id,report_id,storage_path,category,description,original_name').eq('company_id',cloudProfile.company_id).in('report_id',ids);
-    if(error)throw error;
-    for(const p of data||[]){
-      const report=reports.find(r=>String(r.cloudId)===String(p.report_id))||{};
-      const {data:signed,error:signedErr}=await cloudClient.storage.from('toya-photos').createSignedUrl(p.storage_path,3600);
-      if(signedErr)continue;
-      items.push({reportId:p.report_id,date:report.date||'',writer:report.writer||'',site:report.site||site,category:p.category||'その他',description:p.description||'',name:p.original_name||'',blob:null,dataUrl:signed?.signedUrl||''});
+    const byId=new Map(reports.map(r=>[r.cloudId,r]));
+    const withPhotos=reports.filter(r=>r.photoCount>0);
+    if(preview&&withPhotos.reduce((n,r)=>n+r.photoCount,0)>120)return {reports,items:largeAlbum(withPhotos,true)};
+    const photos=await indexedPhotos([...byId.keys()]);
+    const items=photos.map(p=>{
+      const report=byId.get(p.report_id);
+      return {...p,reportId:p.report_id,date:report.date,writer:report.writer,site,category:p.category||'その他',name:p.original_name};
+    });
+    items.sort((a,b)=>PHOTO_CATEGORIES.indexOf(a.category)-PHOTO_CATEGORIES.indexOf(b.category)||a.date.localeCompare(b.date));
+    if(!preview){
+      for(let i=0;i<items.length;i+=60){
+        const batch=await signPhotoBatch(items.slice(i,i+60));
+        batch.forEach((p,j)=>{
+          if(!p.dataUrl)throw new Error('写真を取得できませんでした。再度お試しください。');
+          items[i+j]=p;
+        });
+      }
     }
     return {reports,items};
+
   }
   const allReports=get(LS.reports,[]);
   const reports=allReports.filter(r=>(r.site||'現場名をあとで変更')===site);
@@ -1875,7 +1999,9 @@ async function showSiteLedger(){
  try{
   const site=$('#ledgerSite')?.value;
   if(!site)return alert('写真付きの現場がありません。');
-  const {reports,items}=await getSiteLedgerData(site);
+  const token=++ledgerViewSeq,active=()=>token===ledgerViewSeq;
+  const {reports,items}=await getSiteLedgerData(site,true);
+  if(!active())return;
   $('#ledgerViewerTitle').textContent=`${site}｜現場写真台帳`;
   $('#ledgerSummary').innerHTML=
     `<span class="ledger-chip">日報 ${reports.length}件</span><span class="ledger-chip">写真 ${items.length}枚</span>`;
@@ -1883,6 +2009,10 @@ async function showSiteLedger(){
   box.innerHTML='';
   if(!items.length){
     box.innerHTML='<div class="empty">この現場の保存写真はありません。</div>';
+  }else if(cloudProfile){
+    $('#ledgerViewer').classList.add('open');
+    await photoPager(box,items,true,active);
+    return;
   }else{
     PHOTO_CATEGORIES.forEach(cat=>{
       const arr=items.filter(x=>x.category===cat);
@@ -1913,6 +2043,7 @@ async function showSiteLedger(){
 }
 
 function closeLedgerViewer(){
+  ledgerViewSeq++;
   $('#ledgerViewer').classList.remove('open');
 }
 
@@ -2135,8 +2266,12 @@ async function deleteCloudReport(id){
   const allowed=cloudProfile&&(cloudProfile.role==='admin'||String(d.cloudCreatedById||'')===String(cloudProfile.id||''));if(!allowed)return alert('この日報を削除する権限がありません。');
   if(!confirm(`${d.date} ${d.site}\nこの日報とクラウド写真を削除しますか？\nこの操作は元に戻せません。`))return;
   try{
-    const {data:photos,error:pErr}=await cloudClient.from('report_photos').select('storage_path').eq('company_id',cloudProfile.company_id).eq('report_id',id);if(pErr)throw pErr;
-    const paths=(photos||[]).map(x=>x.storage_path).filter(Boolean);if(paths.length){const {error:rmErr}=await cloudClient.storage.from('toya-photos').remove(paths);if(rmErr)console.warn(rmErr)}
+    const photos=await photoPages(company=>cloudClient.from('report_photos').select('storage_path').eq('company_id',company).eq('report_id',id).order('id'));
+    for(let i=0;i<photos.length;i+=100){
+      const {error}=await cloudClient.storage.from('toya-photos').remove(photos.slice(i,i+100).map(p=>p.storage_path));
+      if(error)throw error;
+    }
+
     let q=await cloudClient.from('report_photos').delete().eq('company_id',cloudProfile.company_id).eq('report_id',id);if(q.error)throw q.error;
     q=await cloudClient.from('waste_entries').delete().eq('company_id',cloudProfile.company_id).eq('report_id',id);if(q.error)throw q.error;
     q=await cloudClient.from('daily_reports').delete().eq('company_id',cloudProfile.company_id).eq('id',id);if(q.error)throw q.error;
@@ -2286,9 +2421,6 @@ for(const id of ['vehicleChoices','machineChoices','smallToolChoices','leaseVehi
   const el=$('#'+id);if(el)fuelInputObserver.observe(el,{childList:true});
 }
 renderSelectors();enhanceNumericInputs(document);renderHome();installCloudSessionListener();cloudRefreshSession();
-
-
-
 
 </script>
 <script src="midway.js?v=20260914-company-v1"></script>
